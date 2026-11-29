@@ -9,6 +9,7 @@ import android.security.keystore.KeyProperties.PURPOSE_SIGN
 import android.security.keystore.KeyProperties.PURPOSE_VERIFY
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -25,29 +26,17 @@ class StringAesCipher : StringCipher {
         }
     }
 
-    private lateinit var hmac: Mac
-
     override fun initialize(context: Context) {
-        if (::hmac.isInitialized) {
-            return
-        }
-
         synchronized(this) {
-            getAesSecretKey()
-            val integrityKey = getIntegrityKey()
-
-            hmac = Mac.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256).apply {
-                init(integrityKey)
-            }
+            getOrCreateAesKey()
+            getOrCreateIntegrityKey()
         }
     }
 
     override fun encrypt(context: Context, plainText: String): String {
         synchronized(this) {
-            initialize(context)
-
             try {
-                val secretKey = getAesSecretKey()
+                val secretKey = getOrCreateAesKey()
 
                 val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT).apply {
                     init(Cipher.ENCRYPT_MODE, secretKey)
@@ -57,7 +46,7 @@ class StringAesCipher : StringCipher {
                 return CipherData(
                     encryptedData = encryptedData,
                     initialVector = cipher.iv,
-                    hmacValue = hmac.calculateHmacValue(encryptedData, cipher.iv)
+                    hmacValue = calculateHmacValue(getOrCreateIntegrityKey(), encryptedData, cipher.iv)
                 ).encodeToBase64String()
             } catch (e: Exception) {
                 throw EncryptionException("Failed to encrypt", e)
@@ -68,12 +57,10 @@ class StringAesCipher : StringCipher {
     override fun decrypt(context: Context, cipherText: String): String {
         synchronized(this) {
             try {
-                val secretKey = getAesSecretKey()
-
                 val cipherData = CipherData.decodeFromBase64String(cipherText)
+                cipherData.verifyHmacValue(requireStoredKey(INTEGRITY_KEY_ALIAS))
 
-                cipherData.verifyHmacValue(hmac)
-
+                val secretKey = requireStoredKey(AES_KEY_ALIAS)
                 val ivSpec = IvParameterSpec(cipherData.initialVector)
 
                 return Cipher.getInstance(TRANSFORMATION_FORMAT)
@@ -88,27 +75,16 @@ class StringAesCipher : StringCipher {
         }
     }
 
-    private fun getAesSecretKey(): SecretKey {
-        return if (keyStore.containsAlias(AES_KEY_ALIAS)) {
-            val secretKeyEntry =
-                keyStore.getEntry(AES_KEY_ALIAS, null) as KeyStore.SecretKeyEntry
+    private fun getOrCreateAesKey(): SecretKey = storedKey(AES_KEY_ALIAS) ?: createAesKey()
 
-            secretKeyEntry.secretKey
-        } else {
-            createAesKey()
-        }
-    }
+    private fun getOrCreateIntegrityKey(): SecretKey =
+        storedKey(INTEGRITY_KEY_ALIAS) ?: createIntegrityKey()
 
-    private fun getIntegrityKey(): SecretKey {
-        return if (keyStore.containsAlias(INTEGRITY_KEY_ALIAS)) {
-            val secretKeyEntry =
-                keyStore.getEntry(INTEGRITY_KEY_ALIAS, null) as KeyStore.SecretKeyEntry
+    // A replacement key cannot authenticate or decrypt an existing record.
+    private fun requireStoredKey(alias: String): SecretKey =
+        storedKey(alias) ?: throw UnrecoverableKeyException("Keystore key unavailable: $alias")
 
-            secretKeyEntry.secretKey
-        } else {
-            createIntegrityKey()
-        }
-    }
+    private fun storedKey(alias: String): SecretKey? = keyStore.getKey(alias, null) as SecretKey?
 
     /**
      * Create a new AES key in the Android KeyStore. This key will be used for
@@ -148,18 +124,25 @@ class StringAesCipher : StringCipher {
         }
     }
 
-    private fun Mac.calculateHmacValue(
+    private fun calculateHmacValue(
+        integrityKey: SecretKey,
         encryptedData: ByteArray,
         initialVector: ByteArray
-    ): ByteArray = doFinal(encryptedData + initialVector)
+    ): ByteArray {
+        val input = encryptedData + initialVector
+        val mac = Mac.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256)
+        mac.init(integrityKey)
+        return mac.doFinal(input)
+    }
 
     /**
      * Validate the HMAC value
      *
      * @throws SecurityException if the HMAC value doesn't match with [encryptedData]
      */
-    private fun CipherData.verifyHmacValue(mac: Mac) {
-        val expectedHmacValue: ByteArray = mac.calculateHmacValue(
+    private fun CipherData.verifyHmacValue(integrityKey: SecretKey) {
+        val expectedHmacValue: ByteArray = calculateHmacValue(
+            integrityKey = integrityKey,
             encryptedData = encryptedData,
             initialVector = initialVector
         )

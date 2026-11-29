@@ -15,6 +15,7 @@ android {
         minSdkVersion 24
         versionCode 5_13_00
         versionName version
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
         consumerProguardFiles 'consumer-proguard-rules.pro'
         buildConfigField 'String', 'VERSION_NAME', "\"${defaultConfig.versionName}\""
@@ -88,6 +89,7 @@ dependencies {
     testImplementation "junit:junit:${ver.jUnit}"
     testImplementation "org.mockito:mockito-inline:${ver.mockito}"
     testImplementation "org.robolectric:robolectric:${ver.robolectric}"
+    androidTestImplementation "androidx.test:runner:1.5.0"
 
     // for @hide annotation on functions to hide it from javadoc
     doclava "com.google.doclava:doclava:${ver.doclava}"
