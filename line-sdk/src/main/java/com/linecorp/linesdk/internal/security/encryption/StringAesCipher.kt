@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties.PURPOSE_DECRYPT
 import android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
 import android.security.keystore.KeyProperties.PURPOSE_SIGN
 import android.security.keystore.KeyProperties.PURPOSE_VERIFY
+import android.util.Log
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.UnrecoverableKeyException
@@ -105,7 +106,7 @@ class StringAesCipher : StringCipher {
 
         keyGenerator.run {
             init(keyGenParameterSpec)
-            return generateKey()
+            return keyStoreOperation("AES generateKey") { generateKey() }
         }
     }
 
@@ -120,7 +121,7 @@ class StringAesCipher : StringCipher {
 
         keyGenerator.run {
             init(keyGenParameterSpec)
-            return generateKey()
+            return keyStoreOperation("HMAC generateKey") { generateKey() }
         }
     }
 
@@ -131,8 +132,17 @@ class StringAesCipher : StringCipher {
     ): ByteArray {
         val input = encryptedData + initialVector
         val mac = Mac.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256)
-        mac.init(integrityKey)
-        return mac.doFinal(input)
+        keyStoreOperation("HMAC init") { mac.init(integrityKey) }
+        return keyStoreOperation("HMAC doFinal") { mac.doFinal(input) }
+    }
+
+    private inline fun <T> keyStoreOperation(name: String, operation: () -> T): T {
+        try {
+            return operation()
+        } catch (e: Exception) {
+            Log.w("StringAesCipher", "$name failed", e)
+            throw e
+        }
     }
 
     /**
