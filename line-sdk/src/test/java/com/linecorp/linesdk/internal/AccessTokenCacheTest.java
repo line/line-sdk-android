@@ -1,7 +1,9 @@
 package com.linecorp.linesdk.internal;
 
 import android.content.Context;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 
+import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
 import com.linecorp.linesdk.internal.security.encryption.StringCipher;
 import com.linecorp.linesdk.TestConfig;
 import com.linecorp.linesdk.TestStringCipher;
@@ -13,8 +15,14 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.security.ProviderException;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * Test for {@link AccessTokenCache}.
@@ -59,5 +67,36 @@ public class AccessTokenCacheTest {
         assertEquals(
                 new InternalAccessToken("accessToken2", 2, 10, "refreshToken2"),
                 cache2.getAccessToken());
+    }
+
+    @Test
+    public void providerFailureOnAnyFieldPreservesTheTokenForTheNextRead() {
+        Context context = RuntimeEnvironment.application;
+        InternalAccessToken token = new InternalAccessToken("access", 120, 37, "refresh");
+        StringCipher failingCipher = spy(new TestStringCipher());
+        AccessTokenCache cache = new AccessTokenCache(context, CHANNEL_ID1, failingCipher);
+        cache.saveAccessToken(token);
+        EncryptionException failure = new EncryptionException(new ProviderException("Keystore unavailable"));
+
+        for (String field : new String[]{"access", "120", "37", "refresh"}) {
+            doThrow(failure).doCallRealMethod().when(failingCipher)
+                    .decrypt(context, encryptor.encrypt(context, field));
+            assertSame(failure, assertThrows(EncryptionException.class, cache::getAccessToken));
+            assertEquals(token, cache.getAccessToken());
+        }
+    }
+
+    @Test
+    public void permanentlyInvalidatedKeyClearsTheTokenEvenInsideAProviderException() {
+        Context context = RuntimeEnvironment.application;
+        StringCipher failingCipher = spy(new TestStringCipher());
+        AccessTokenCache cache = new AccessTokenCache(context, CHANNEL_ID1, failingCipher);
+        cache.saveAccessToken(new InternalAccessToken("access", 120, 37, "refresh"));
+        EncryptionException failure = new EncryptionException(
+                new ProviderException(new KeyPermanentlyInvalidatedException()));
+        doThrow(failure).when(failingCipher).decrypt(context, encryptor.encrypt(context, "refresh"));
+
+        assertSame(failure, assertThrows(EncryptionException.class, cache::getAccessToken));
+        assertNull(cache.getAccessToken());
     }
 }

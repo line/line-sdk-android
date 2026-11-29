@@ -2,6 +2,8 @@ package com.linecorp.linesdk.internal;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
@@ -11,6 +13,14 @@ import androidx.annotation.VisibleForTesting;
 import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
 import com.linecorp.linesdk.internal.security.encryption.StringCipher;
 import com.linecorp.linesdk.utils.ObjectUtils;
+
+import java.security.InvalidKeyException;
+import java.security.KeyStoreException;
+import java.security.ProviderException;
+import java.security.UnrecoverableEntryException;
+
+import javax.crypto.BadPaddingException;
+import javax.crypto.IllegalBlockSizeException;
 
 /**
  * Class to cache {@link InternalAccessToken}.
@@ -71,27 +81,50 @@ public class AccessTokenCache {
     public InternalAccessToken getAccessToken() {
         SharedPreferences sharedPreferences =
                 context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
-        String accessToken;
-        long expiresIn;
-        long issuedClientTime;
         try {
-            accessToken = decryptToString(sharedPreferences.getString(DATA_KEY_ACCESS_TOKEN, null /* default */));
-            expiresIn = decryptToLong(sharedPreferences.getString(DATA_KEY_EXPIRES_IN_MILLIS, null /* default */));
-            issuedClientTime = decryptToLong(sharedPreferences.getString(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS, null /* default */));
+            String accessToken = decryptToString(sharedPreferences.getString(DATA_KEY_ACCESS_TOKEN, null));
+            long expiresIn = decryptToLong(sharedPreferences.getString(DATA_KEY_EXPIRES_IN_MILLIS, null));
+            long issuedClientTime = decryptToLong(
+                    sharedPreferences.getString(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS, null));
+            if (TextUtils.isEmpty(accessToken) || expiresIn == NO_DATA || issuedClientTime == NO_DATA) {
+                return null;
+            }
+
+            String refreshToken = decryptToString(sharedPreferences.getString(DATA_KEY_REFRESH_TOKEN, null));
+            return new InternalAccessToken(accessToken, expiresIn, issuedClientTime,
+                    ObjectUtils.defaultIfNull(refreshToken, ""));
         } catch (EncryptionException exception) {
-            clear();
+            if (!shouldKeepCiphertext(exception)) {
+                clear();
+            }
             throw exception;
         }
+    }
 
-        if (TextUtils.isEmpty(accessToken)
-                || expiresIn == NO_DATA
-                || issuedClientTime == NO_DATA) {
-            return null;
+    private static boolean shouldKeepCiphertext(@NonNull EncryptionException exception) {
+        boolean providerFailure = false;
+        for (Throwable cause = exception.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause instanceof KeyPermanentlyInvalidatedException || cause instanceof BadPaddingException) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && cause instanceof android.security.KeyStoreException) {
+                int code = ((android.security.KeyStoreException) cause).getNumericErrorCode();
+                if (code == android.security.KeyStoreException.ERROR_KEY_DOES_NOT_EXIST
+                        || code == android.security.KeyStoreException.ERROR_KEY_CORRUPTED) {
+                    return false;
+                }
+                providerFailure = true;
+            }
+            // Older Keystores can wrap service failures from Cipher.doFinal in
+            // IllegalBlockSizeException without a public Android Keystore error code.
+            if (cause instanceof ProviderException || cause instanceof InvalidKeyException
+                    || cause instanceof KeyStoreException || cause instanceof UnrecoverableEntryException
+                    || (cause instanceof IllegalBlockSizeException && cause.getCause() != null)) {
+                providerFailure = true;
+            }
         }
-
-        String refreshToken = decryptToString(sharedPreferences.getString(DATA_KEY_REFRESH_TOKEN, null /* default */));
-        refreshToken = ObjectUtils.defaultIfNull(refreshToken, "");
-        return new InternalAccessToken(accessToken, expiresIn, issuedClientTime, refreshToken);
+        return providerFailure;
     }
 
     @NonNull
