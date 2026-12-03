@@ -13,9 +13,12 @@ import java.security.ProviderException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import javax.crypto.Mac
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -61,11 +64,7 @@ class StringAesCipherTest {
         val reader = AccessTokenCache(context, channelId, StringAesCipher())
         assertEquals(token, reader.accessToken)
 
-        val parts = prefs.getString("refreshToken", null)!!.split(";").toMutableList()
-        val tag = Base64.decode(parts[2], Base64.NO_WRAP)
-        tag[0] = (tag[0].toInt() xor 1).toByte()
-        parts[2] = Base64.encodeToString(tag, Base64.NO_WRAP)
-        prefs.edit().putString("refreshToken", parts.joinToString(";")).apply()
+        tamperWithRefreshTokenHmac()
 
         val failure = assertThrows(EncryptionException::class.java) { reader.accessToken }
         assertTrue(failure.cause is SecurityException)
@@ -94,6 +93,127 @@ class StringAesCipherTest {
             assertFalse(keyStore.containsAlias(alias))
             assertEquals(record, prefs.all)
         }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun keyGenerationRetryRechecksAliasAndOnlyCreatesAnotherGeneratorWhenNeeded() {
+        for (persistedBeforeFailure in listOf(false, true)) {
+            keyStore.deleteEntry(AES_ALIAS)
+            val generators = mutableListOf<KeyGenerator>()
+            val cipher = StringAesCipher({ generator ->
+                if (generator.algorithm == "AES") {
+                    generators.add(generator)
+                    if (generators.size == 1) {
+                        if (persistedBeforeFailure) generator.generateKey()
+                        throw BackendBusyException(0)
+                    }
+                }
+                generator.generateKey()
+            }, Mac::doFinal)
+
+            val encrypted = cipher.encrypt(context, "access")
+            assertEquals("access", StringAesCipher().decrypt(context, encrypted))
+            assertEquals(if (persistedBeforeFailure) 1 else 2, generators.size)
+            if (!persistedBeforeFailure) assertNotSame(generators[0], generators[1])
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun retryingAesGenerationConsumesTheSameAllowanceAsHmac() {
+        keyStore.deleteEntry(AES_ALIAS)
+        var aesAttempts = 0
+        var hmacAttempts = 0
+        val cipher = StringAesCipher({ generator ->
+            if (generator.algorithm == "AES") {
+                aesAttempts++
+                if (aesAttempts == 1) throw BackendBusyException(0)
+            }
+            generator.generateKey()
+        }) { mac, input ->
+            mac.doFinal(input)
+            hmacAttempts++
+            throw BackendBusyException(0)
+        }
+        val cache = AccessTokenCache(context, channelId, cipher)
+        val record = prefs.all
+        assertThrows(EncryptionException::class.java) { cache.saveAccessToken(token) }
+        assertEquals(2, aesAttempts)
+        assertEquals(1, hmacAttempts)
+        assertEquals(record, prefs.all)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun hmacRetryUsesFreshMacAndIdenticalBytesForBothWriteAndRead() {
+        val macs = mutableListOf<Mac>()
+        val inputs = mutableListOf<ByteArray>()
+        var failAt = 1
+        val cipher = StringAesCipher(KeyGenerator::generateKey) { mac, input ->
+            macs.add(mac)
+            inputs.add(input.copyOf())
+            val value = mac.doFinal(input)
+            if (macs.size == failAt) throw ProviderException(BackendBusyException(0))
+            value
+        }
+        val cache = AccessTokenCache(context, channelId, cipher)
+        cache.saveAccessToken(token)
+        assertEquals(5, macs.size)
+        assertNotSame(macs[0], macs[1])
+        assertArrayEquals(inputs[0], inputs[1])
+
+        macs.clear()
+        inputs.clear()
+        assertEquals(token, cache.accessToken)
+        assertEquals(5, macs.size)
+        assertNotSame(macs[0], macs[1])
+        assertArrayEquals(inputs[0], inputs[1])
+
+        tamperWithRefreshTokenHmac()
+        failAt = 4
+        macs.clear()
+        inputs.clear()
+        val tampered = assertThrows(EncryptionException::class.java) { cache.accessToken }
+        assertTrue(tampered.cause is SecurityException)
+        assertEquals(5, macs.size)
+        assertNotSame(macs[3], macs[4])
+        assertArrayEquals(inputs[3], inputs[4])
+        assertTrue(prefs.all.isEmpty())
+    }
+
+    private fun tamperWithRefreshTokenHmac() {
+        val parts = prefs.getString("refreshToken", null)!!.split(";").toMutableList()
+        val tag = Base64.decode(parts[2], Base64.NO_WRAP)
+        tag[0] = (tag[0].toInt() xor 1).toByte()
+        parts[2] = Base64.encodeToString(tag, Base64.NO_WRAP)
+        prefs.edit().putString("refreshToken", parts.joinToString(";")).apply()
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun secondFailureInAnotherFieldDoesNotRetryOrReplaceThePreviousRecord() {
+        val original = AccessTokenCache(context, channelId, StringAesCipher())
+        original.saveAccessToken(token)
+        val record = prefs.all
+        var calls = 0
+        val failure: ProviderException = BackendBusyException(0)
+        val flaky = StringAesCipher(KeyGenerator::generateKey) { mac, input ->
+            val value = mac.doFinal(input)
+            calls++
+            if (calls == 1 || calls == 3) throw failure
+            value
+        }
+        val cache = AccessTokenCache(context, channelId, flaky)
+        val replacement = InternalAccessToken("new", 150, 50, "new-refresh")
+        assertSame(failure, assertThrows(EncryptionException::class.java) { cache.saveAccessToken(replacement) }.cause)
+        assertEquals(3, calls)
+        assertEquals(record, prefs.all)
+        calls = 0
+        assertSame(failure, assertThrows(EncryptionException::class.java) { cache.accessToken }.cause)
+        assertEquals(3, calls)
+        assertEquals(record, prefs.all)
+        assertEquals(token, cache.accessToken)
     }
 
     @Test
@@ -157,6 +277,19 @@ class StringAesCipherTest {
         assertSame(failure, result)
         assertTrue(wasInterrupted)
         assertEquals(1, interruptedAttempts)
+    }
+
+    @Test
+    fun ambiguousProviderFailureIsPropagatedWithoutRetry() {
+        val failure = ProviderException("Memory allocation failed")
+        var calls = 0
+        val cipher = StringAesCipher(KeyGenerator::generateKey) { mac, input ->
+            mac.doFinal(input)
+            calls++
+            throw failure
+        }
+        assertSame(failure, assertThrows(EncryptionException::class.java) { cipher.encrypt(context, "access") }.cause)
+        assertEquals(1, calls)
     }
 
     private companion object {

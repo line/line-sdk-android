@@ -12,6 +12,7 @@ import androidx.annotation.VisibleForTesting;
 
 import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
 import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry;
+import com.linecorp.linesdk.internal.security.encryption.StringAesCipher;
 import com.linecorp.linesdk.internal.security.encryption.StringCipher;
 import com.linecorp.linesdk.utils.ObjectUtils;
 
@@ -85,15 +86,16 @@ public class AccessTokenCache {
         synchronized (LAST_MUTATION) {
             write = ++mutationSequence;
         }
+        StringCipher cipher = cipherForTokenOperation();
         SharedPreferences.Editor editor = preferences.edit()
                 .putString(DATA_KEY_ACCESS_TOKEN,
-                        encryptString(accessToken.getAccessToken()))
+                        cipher.encrypt(context, accessToken.getAccessToken()))
                 .putString(DATA_KEY_EXPIRES_IN_MILLIS,
-                        encryptLong(accessToken.getExpiresInMillis()))
+                        cipher.encrypt(context, String.valueOf(accessToken.getExpiresInMillis())))
                 .putString(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS,
-                        encryptLong(accessToken.getIssuedClientTimeMillis()))
+                        cipher.encrypt(context, String.valueOf(accessToken.getIssuedClientTimeMillis())))
                 .putString(DATA_KEY_REFRESH_TOKEN,
-                        encryptString(accessToken.getRefreshToken()));
+                        cipher.encrypt(context, accessToken.getRefreshToken()));
         synchronized (LAST_MUTATION) {
             Long lastMutation = LAST_MUTATION.get(preferences);
             if (lastMutation != null && lastMutation > write) {
@@ -109,15 +111,16 @@ public class AccessTokenCache {
         SharedPreferences sharedPreferences =
                 context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
         Map<String, ?> record = sharedPreferences.getAll();
+        StringCipher cipher = cipherForTokenOperation();
         try {
-            String accessToken = decryptToString((String) record.get(DATA_KEY_ACCESS_TOKEN));
-            long expiresIn = decryptToLong((String) record.get(DATA_KEY_EXPIRES_IN_MILLIS));
-            long issuedClientTime = decryptToLong((String) record.get(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS));
+            String accessToken = decryptToString(cipher, (String) record.get(DATA_KEY_ACCESS_TOKEN));
+            long expiresIn = decryptToLong(cipher, (String) record.get(DATA_KEY_EXPIRES_IN_MILLIS));
+            long issuedClientTime = decryptToLong(cipher, (String) record.get(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS));
             if (TextUtils.isEmpty(accessToken) || expiresIn == NO_DATA || issuedClientTime == NO_DATA) {
                 return null;
             }
 
-            String refreshToken = decryptToString((String) record.get(DATA_KEY_REFRESH_TOKEN));
+            String refreshToken = decryptToString(cipher, (String) record.get(DATA_KEY_REFRESH_TOKEN));
             return new InternalAccessToken(accessToken, expiresIn, issuedClientTime,
                     ObjectUtils.defaultIfNull(refreshToken, ""));
         } catch (EncryptionException exception) {
@@ -156,28 +159,24 @@ public class AccessTokenCache {
     }
 
     @NonNull
-    private String encryptString(@NonNull String target) {
-        return encryptor.encrypt(context, target);
-    }
-
-    @NonNull
-    private String encryptLong(long target) {
-        return encryptor.encrypt(context, String.valueOf(target));
+    private StringCipher cipherForTokenOperation() {
+        return encryptor instanceof StringAesCipher
+                ? ((StringAesCipher) encryptor).forTokenOperation() : encryptor;
     }
 
     @Nullable
-    private String decryptToString(@Nullable String target) {
+    private String decryptToString(@NonNull StringCipher cipher, @Nullable String target) {
         if (target == null) {
             return null;
         }
-        return encryptor.decrypt(context, target);
+        return cipher.decrypt(context, target);
     }
 
-    private long decryptToLong(@Nullable String target) {
+    private long decryptToLong(@NonNull StringCipher cipher, @Nullable String target) {
         if (target == null) {
             return NO_DATA;
         }
-        String decryptedValue = encryptor.decrypt(context, target);
+        String decryptedValue = cipher.decrypt(context, target);
         try {
             return Long.valueOf(decryptedValue);
         } catch (NumberFormatException e) {
