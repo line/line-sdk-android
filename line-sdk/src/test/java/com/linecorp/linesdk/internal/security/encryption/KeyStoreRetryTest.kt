@@ -56,4 +56,19 @@ class KeyStoreRetryTest {
         }
         assertNull(KeyStoreRetry.retryDelayMillis(HMAC, ProviderException("Invalid operation handle")))
     }
+
+    @Test
+    fun legacyInvalidHmacHandleRetriesTheFailedOperation() {
+        for (message in listOf("Invalid operation handle", "-28")) {
+            doReturn(message).`when`(failure).message
+            val reportedFailure = ProviderException("Keystore operation failed", failure)
+            var attempts = 0
+
+            KeyStoreRetry().run(HMAC) {
+                if (++attempts == 1) throw reportedFailure
+            }
+
+            assertEquals(2, attempts)
+        }
+    }
 }

@@ -2,8 +2,10 @@ package com.linecorp.linesdk.internal.security.encryption
 
 import android.content.Context
 import android.os.SystemClock
+import android.security.KeyStoreException
 import android.security.keystore.BackendBusyException
 import android.util.Base64
+import androidx.annotation.RequiresApi
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linecorp.linesdk.internal.AccessTokenCache
@@ -11,6 +13,7 @@ import com.linecorp.linesdk.internal.InternalAccessToken
 import java.security.KeyStore
 import java.security.ProviderException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -23,6 +26,8 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.doReturn
+import org.mockito.Mockito.mock
 
 class StringAesCipherTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -147,6 +152,16 @@ class StringAesCipherTest {
     @Test
     @SdkSuppress(minSdkVersion = 31)
     fun hmacRetryUsesFreshMacAndIdenticalBytesForBothWriteAndRead() {
+        assertHmacRecovery(ProviderException(BackendBusyException(0)))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun expiredHmacHandleRetriesOnTheMainThreadAndSavesTheToken() {
+        assertHmacRecovery(expiredHmacFailure())
+    }
+
+    private fun assertHmacRecovery(failure: ProviderException) {
         val macs = mutableListOf<Mac>()
         val inputs = mutableListOf<ByteArray>()
         var failAt = 1
@@ -154,14 +169,18 @@ class StringAesCipherTest {
             macs.add(mac)
             inputs.add(input.copyOf())
             val value = mac.doFinal(input)
-            if (macs.size == failAt) throw ProviderException(BackendBusyException(0))
+            if (macs.size == failAt) throw failure
             value
         }
         val cache = AccessTokenCache(context, channelId, cipher)
-        cache.saveAccessToken(token)
+        cache.clear()
+        val save = FutureTask { cache.saveAccessToken(token) }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(save)
+        save.get()
         assertEquals(5, macs.size)
         assertNotSame(macs[0], macs[1])
         assertArrayEquals(inputs[0], inputs[1])
+        assertEquals(token, AccessTokenCache(context, channelId, StringAesCipher()).accessToken)
 
         macs.clear()
         inputs.clear()
@@ -180,6 +199,39 @@ class StringAesCipherTest {
         assertNotSame(macs[3], macs[4])
         assertArrayEquals(inputs[3], inputs[4])
         assertTrue(prefs.all.isEmpty())
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun repeatedHmacHandleExpiryPreservesThePreviousToken() {
+        val original = AccessTokenCache(context, channelId, StringAesCipher())
+        original.saveAccessToken(token)
+        val record = prefs.all
+        val failure = expiredHmacFailure()
+        var attempts = 0
+        val cipher = StringAesCipher(KeyGenerator::generateKey) { mac, input ->
+            val tag = mac.doFinal(input)
+            if (++attempts <= 2) throw failure
+            tag
+        }
+        val writer = AccessTokenCache(context, channelId, cipher)
+        val replacement = InternalAccessToken("new", 150, 50, "new-refresh")
+
+        val error = assertThrows(EncryptionException::class.java) { writer.saveAccessToken(replacement) }
+        assertSame(failure, error.cause)
+        assertEquals(2, attempts)
+        assertEquals(record, prefs.all)
+        assertEquals(token, original.accessToken)
+    }
+
+    @RequiresApi(33)
+    private fun expiredHmacFailure(): ProviderException {
+        // API 33+ exposes KeyMint's invalid operation handle (-28) as this public error code.
+        val cause = mock(KeyStoreException::class.java)
+        doReturn(KeyStoreException.ERROR_KEY_OPERATION_EXPIRED).`when`(cause).numericErrorCode
+        doReturn(true).`when`(cause).isTransientFailure
+        doReturn(KeyStoreException.RETRY_WITH_EXPONENTIAL_BACKOFF).`when`(cause).retryPolicy
+        return ProviderException("Keystore operation failed", cause)
     }
 
     private fun tamperWithRefreshTokenHmac() {

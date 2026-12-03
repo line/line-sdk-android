@@ -90,6 +90,7 @@ dependencies {
     testImplementation "org.mockito:mockito-inline:${ver.mockito}"
     testImplementation "org.robolectric:robolectric:${ver.robolectric}"
     androidTestImplementation "androidx.test:runner:1.5.0"
+    androidTestImplementation "org.mockito:mockito-android:${ver.mockito}"
 
     // for @hide annotation on functions to hide it from javadoc
     doclava "com.google.doclava:doclava:${ver.doclava}"
