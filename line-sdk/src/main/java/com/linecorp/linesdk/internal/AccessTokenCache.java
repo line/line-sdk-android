@@ -18,6 +18,8 @@ import java.security.InvalidKeyException;
 import java.security.KeyStoreException;
 import java.security.ProviderException;
 import java.security.UnrecoverableEntryException;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import javax.crypto.BadPaddingException;
 import javax.crypto.IllegalBlockSizeException;
@@ -34,6 +36,11 @@ public class AccessTokenCache {
     private static final String DATA_KEY_REFRESH_TOKEN = "refreshToken";
 
     private static final long NO_DATA = -1;
+
+    // Cache instances for the same channel share these preferences. A delayed save must
+    // not overwrite a newer successful save or resurrect a token after logout.
+    private static final Map<SharedPreferences, Long> LAST_MUTATION = new WeakHashMap<>();
+    private static long mutationSequence;
 
     @NonNull
     private final Context context;
@@ -57,15 +64,27 @@ public class AccessTokenCache {
     }
 
     public void clear() {
-        context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE)
-                .edit()
-                .clear()
-                .apply();
+        SharedPreferences preferences = context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
+        clear(preferences, null);
+    }
+
+    private static void clear(SharedPreferences preferences, @Nullable Map<String, ?> expectedRecord) {
+        synchronized (LAST_MUTATION) {
+            if (expectedRecord != null && !expectedRecord.equals(preferences.getAll())) {
+                return;
+            }
+            LAST_MUTATION.put(preferences, ++mutationSequence);
+            preferences.edit().clear().apply();
+        }
     }
 
     public void saveAccessToken(@NonNull InternalAccessToken accessToken) {
-        context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE)
-                .edit()
+        SharedPreferences preferences = context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
+        final long write;
+        synchronized (LAST_MUTATION) {
+            write = ++mutationSequence;
+        }
+        SharedPreferences.Editor editor = preferences.edit()
                 .putString(DATA_KEY_ACCESS_TOKEN,
                         encryptString(accessToken.getAccessToken()))
                 .putString(DATA_KEY_EXPIRES_IN_MILLIS,
@@ -73,29 +92,36 @@ public class AccessTokenCache {
                 .putString(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS,
                         encryptLong(accessToken.getIssuedClientTimeMillis()))
                 .putString(DATA_KEY_REFRESH_TOKEN,
-                        encryptString(accessToken.getRefreshToken()))
-                .apply();
+                        encryptString(accessToken.getRefreshToken()));
+        synchronized (LAST_MUTATION) {
+            Long lastMutation = LAST_MUTATION.get(preferences);
+            if (lastMutation != null && lastMutation > write) {
+                throw new EncryptionException("Token cache changed while saving");
+            }
+            LAST_MUTATION.put(preferences, write);
+            editor.apply();
+        }
     }
 
     @Nullable
     public InternalAccessToken getAccessToken() {
         SharedPreferences sharedPreferences =
                 context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
+        Map<String, ?> record = sharedPreferences.getAll();
         try {
-            String accessToken = decryptToString(sharedPreferences.getString(DATA_KEY_ACCESS_TOKEN, null));
-            long expiresIn = decryptToLong(sharedPreferences.getString(DATA_KEY_EXPIRES_IN_MILLIS, null));
-            long issuedClientTime = decryptToLong(
-                    sharedPreferences.getString(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS, null));
+            String accessToken = decryptToString((String) record.get(DATA_KEY_ACCESS_TOKEN));
+            long expiresIn = decryptToLong((String) record.get(DATA_KEY_EXPIRES_IN_MILLIS));
+            long issuedClientTime = decryptToLong((String) record.get(DATA_KEY_ISSUED_CLIENT_TIME_MILLIS));
             if (TextUtils.isEmpty(accessToken) || expiresIn == NO_DATA || issuedClientTime == NO_DATA) {
                 return null;
             }
 
-            String refreshToken = decryptToString(sharedPreferences.getString(DATA_KEY_REFRESH_TOKEN, null));
+            String refreshToken = decryptToString((String) record.get(DATA_KEY_REFRESH_TOKEN));
             return new InternalAccessToken(accessToken, expiresIn, issuedClientTime,
                     ObjectUtils.defaultIfNull(refreshToken, ""));
         } catch (EncryptionException exception) {
             if (!shouldKeepCiphertext(exception)) {
-                clear();
+                clear(sharedPreferences, record);
             }
             throw exception;
         }

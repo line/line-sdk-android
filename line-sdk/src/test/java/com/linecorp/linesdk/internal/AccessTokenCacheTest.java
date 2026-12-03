@@ -21,6 +21,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 
@@ -98,5 +99,44 @@ public class AccessTokenCacheTest {
 
         assertSame(failure, assertThrows(EncryptionException.class, cache::getAccessToken));
         assertNull(cache.getAccessToken());
+    }
+
+    @Test
+    public void delayedSaveCannotOverwriteANewerSaveOrLogoutFromAnotherCache() {
+        Context context = RuntimeEnvironment.application;
+        StringCipher delayed = spy(new TestStringCipher());
+        AccessTokenCache writer = new AccessTokenCache(context, CHANNEL_ID1, delayed);
+        AccessTokenCache other = new AccessTokenCache(context, CHANNEL_ID1, encryptor);
+        InternalAccessToken older = new InternalAccessToken("older", 60, 10, "old-refresh");
+        InternalAccessToken newer = new InternalAccessToken("newer", 120, 20, "new-refresh");
+        doAnswer(call -> {
+            other.saveAccessToken(newer);
+            return call.callRealMethod();
+        }).doAnswer(call -> {
+            other.clear();
+            return call.callRealMethod();
+        }).when(delayed).encrypt(context, "older");
+
+        assertThrows(EncryptionException.class, () -> writer.saveAccessToken(older));
+        assertEquals(newer, other.getAccessToken());
+        assertThrows(EncryptionException.class, () -> writer.saveAccessToken(older));
+        assertNull(other.getAccessToken());
+    }
+
+    @Test
+    public void failedReadCannotClearAReplacementRecord() {
+        Context context = RuntimeEnvironment.application;
+        StringCipher delayed = spy(new TestStringCipher());
+        AccessTokenCache reader = new AccessTokenCache(context, CHANNEL_ID1, delayed);
+        AccessTokenCache writer = new AccessTokenCache(context, CHANNEL_ID1, encryptor);
+        InternalAccessToken replacement = new InternalAccessToken("new", 120, 20, "new-refresh");
+        writer.saveAccessToken(new InternalAccessToken("old", 60, 10, "old-refresh"));
+        doAnswer(call -> {
+            writer.saveAccessToken(replacement);
+            throw new EncryptionException("Invalid HMAC");
+        }).when(delayed).decrypt(context, encryptor.encrypt(context, "old-refresh"));
+
+        assertThrows(EncryptionException.class, reader::getAccessToken);
+        assertEquals(replacement, writer.getAccessToken());
     }
 }
