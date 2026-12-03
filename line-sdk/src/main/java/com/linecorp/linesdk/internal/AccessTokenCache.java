@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
+import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry;
 import com.linecorp.linesdk.internal.security.encryption.StringCipher;
 import com.linecorp.linesdk.utils.ObjectUtils;
 
@@ -146,6 +147,7 @@ public class AccessTokenCache {
             // IllegalBlockSizeException without a public Android Keystore error code.
             if (cause instanceof ProviderException || cause instanceof InvalidKeyException
                     || cause instanceof KeyStoreException || cause instanceof UnrecoverableEntryException
+                    || KeyStoreRetry.isLegacyKeyStoreException(cause)
                     || (cause instanceof IllegalBlockSizeException && cause.getCause() != null)) {
                 providerFailure = true;
             }

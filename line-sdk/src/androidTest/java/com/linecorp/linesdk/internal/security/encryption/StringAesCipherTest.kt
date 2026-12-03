@@ -1,15 +1,22 @@
 package com.linecorp.linesdk.internal.security.encryption
 
 import android.content.Context
+import android.os.SystemClock
+import android.security.keystore.BackendBusyException
 import android.util.Base64
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linecorp.linesdk.internal.AccessTokenCache
 import com.linecorp.linesdk.internal.InternalAccessToken
 import java.security.KeyStore
+import java.security.ProviderException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,6 +94,69 @@ class StringAesCipherTest {
             assertFalse(keyStore.containsAlias(alias))
             assertEquals(record, prefs.all)
         }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun mainThreadPropagatesFailureWhenKeystoreRequiresBackoff() {
+        var calls = 0
+        val failure: ProviderException = BackendBusyException(100)
+        var result: Throwable? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            result = runCatching {
+                KeyStoreRetry().run(KeyStoreRetry.Operation.HMAC) {
+                    calls++
+                    throw failure
+                }
+            }.exceptionOrNull()
+        }
+        assertSame(failure, result)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun workerHonorsKeystoreBackoffHint() {
+        val retry = KeyStoreRetry()
+        val backoffMillis = 75L
+        var attempts = 0
+        val start = SystemClock.elapsedRealtime()
+        retry.run(KeyStoreRetry.Operation.KEY_GENERATION) {
+            if (++attempts == 1) throw BackendBusyException(backoffMillis)
+        }
+        assertEquals(2, attempts)
+        assertTrue(SystemClock.elapsedRealtime() - start >= backoffMillis)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun cancellingBackoffPreservesFailureAndInterruptStatus() {
+        val failure: ProviderException = BackendBusyException(5_000)
+        val entered = CountDownLatch(1)
+        var interruptedAttempts = 0
+        var result: Throwable? = null
+        var wasInterrupted = false
+        val worker = Thread {
+            result = runCatching {
+                KeyStoreRetry().run(KeyStoreRetry.Operation.KEY_GENERATION) {
+                    interruptedAttempts++
+                    entered.countDown()
+                    throw failure
+                }
+            }.exceptionOrNull()
+            wasInterrupted = Thread.currentThread().isInterrupted
+        }
+        worker.start()
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+        } finally {
+            worker.interrupt()
+            worker.join(2_000)
+        }
+        assertFalse(worker.isAlive)
+        assertSame(failure, result)
+        assertTrue(wasInterrupted)
+        assertEquals(1, interruptedAttempts)
     }
 
     private companion object {

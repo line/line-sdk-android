@@ -23,6 +23,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 /**
@@ -99,6 +100,20 @@ public class AccessTokenCacheTest {
 
         assertSame(failure, assertThrows(EncryptionException.class, cache::getAccessToken));
         assertNull(cache.getAccessToken());
+    }
+
+    @Test
+    public void olderPlatformKeystoreFailureWithoutAProviderWrapperKeepsTheToken() {
+        Context context = RuntimeEnvironment.application;
+        StringCipher cipher = spy(new TestStringCipher());
+        AccessTokenCache cache = new AccessTokenCache(context, CHANNEL_ID1, cipher);
+        InternalAccessToken token = new InternalAccessToken("access", 60, 10, "refresh");
+        cache.saveAccessToken(token);
+        EncryptionException failure = new EncryptionException(mock(android.security.KeyStoreException.class));
+        doThrow(failure).doCallRealMethod().when(cipher).decrypt(context, encryptor.encrypt(context, "access"));
+
+        assertSame(failure, assertThrows(EncryptionException.class, cache::getAccessToken));
+        assertEquals(token, cache.getAccessToken());
     }
 
     @Test
