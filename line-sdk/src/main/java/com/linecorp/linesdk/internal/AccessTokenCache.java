@@ -76,7 +76,10 @@ public class AccessTokenCache {
             if (expectedRecord != null && !expectedRecord.equals(preferences.getAll())) {
                 return;
             }
-            LAST_MUTATION.put(preferences, ++mutationSequence);
+            // Only an explicit logout supersedes saves in progress; removing an unreadable record does not.
+            if (expectedRecord == null) {
+                LAST_MUTATION.put(preferences, ++mutationSequence);
+            }
             preferences.edit().clear().apply();
         }
     }

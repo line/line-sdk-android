@@ -154,4 +154,25 @@ public class AccessTokenCacheTest {
         assertThrows(EncryptionException.class, reader::getAccessToken);
         assertEquals(replacement, writer.getAccessToken());
     }
+
+    @Test
+    public void clearingAnUnreadableRecordDoesNotFailASaveInProgress() {
+        Context context = RuntimeEnvironment.application;
+        new AccessTokenCache(context, CHANNEL_ID1, encryptor)
+                .saveAccessToken(new InternalAccessToken("old", 60, 10, "old-refresh"));
+        StringCipher unreadable = spy(new TestStringCipher());
+        doThrow(new EncryptionException("Invalid HMAC"))
+                .when(unreadable).decrypt(context, encryptor.encrypt(context, "old"));
+        AccessTokenCache reader = new AccessTokenCache(context, CHANNEL_ID1, unreadable);
+        StringCipher delayed = spy(new TestStringCipher());
+        doAnswer(call -> {
+            assertThrows(EncryptionException.class, reader::getAccessToken);
+            return call.callRealMethod();
+        }).when(delayed).encrypt(context, "new");
+        InternalAccessToken login = new InternalAccessToken("new", 120, 20, "new-refresh");
+
+        new AccessTokenCache(context, CHANNEL_ID1, delayed).saveAccessToken(login);
+
+        assertEquals(login, new AccessTokenCache(context, CHANNEL_ID1, encryptor).getAccessToken());
+    }
 }
