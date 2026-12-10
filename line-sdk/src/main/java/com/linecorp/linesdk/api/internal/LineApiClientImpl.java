@@ -23,6 +23,7 @@ import com.linecorp.linesdk.internal.InternalAccessToken;
 import com.linecorp.linesdk.internal.RefreshTokenResult;
 import com.linecorp.linesdk.internal.nwclient.LineAuthenticationApiClient;
 import com.linecorp.linesdk.internal.nwclient.TalkApiClient;
+import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
 import com.linecorp.linesdk.message.MessageData;
 import com.linecorp.linesdk.openchat.MembershipStatus;
 import com.linecorp.linesdk.openchat.OpenChatParameters;
@@ -84,7 +85,31 @@ public class LineApiClientImpl implements LineApiClient {
     @Override
     @NonNull
     public LineApiResponse<?> logout() {
-        return callWithAccessToken(this::logout);
+        InternalAccessToken accessToken;
+        try {
+            accessToken = readAccessTokenForLogout();
+        } catch (Exception exception) {
+            return tokenReadError(exception);
+        }
+        return accessToken == null ? ERROR_RESPONSE_NO_TOKEN : logout(accessToken);
+    }
+
+    @Nullable
+    private InternalAccessToken readAccessTokenForLogout() {
+        try {
+            return accessTokenCache.getAccessToken();
+        } catch (EncryptionException exception) {
+            // A token that cannot be decrypted must still be removed locally.
+            accessTokenCache.clear();
+            throw exception;
+        }
+    }
+
+    @NonNull
+    private static <T> LineApiResponse<T> tokenReadError(@NonNull Exception exception) {
+        return LineApiResponse.createAsError(
+                LineApiResponseCode.INTERNAL_ERROR,
+                new LineApiError("get access token fail:" + exception.getMessage()));
     }
 
     @NonNull
