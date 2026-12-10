@@ -43,54 +43,72 @@ class StringAesCipher @VisibleForTesting internal constructor(
 
     @JvmName("forTokenOperation")
     internal fun forTokenOperation(): StringCipher {
-        val retry = KeyStoreRetry()
+        val operation = TokenOperation()
         return object : StringCipher by this {
             override fun encrypt(context: Context, plainText: String) =
-                this@StringAesCipher.encrypt(plainText, retry)
+                this@StringAesCipher.encrypt(plainText, operation)
 
             override fun decrypt(context: Context, cipherText: String) =
-                this@StringAesCipher.decrypt(cipherText, retry)
+                this@StringAesCipher.decrypt(cipherText, operation)
         }
     }
 
-    override fun encrypt(context: Context, plainText: String) = encrypt(plainText, KeyStoreRetry())
+    override fun encrypt(context: Context, plainText: String) = encrypt(plainText, TokenOperation())
 
-    private fun encrypt(plainText: String, retry: KeyStoreRetry): String {
+    private fun encrypt(plainText: String, operation: TokenOperation): String {
         try {
-            // Recheck the alias under the same lock on each attempt. The first generateKey
-            // may have persisted a key even if the provider failed to return it.
-            val secretKey = retry.run(KEY_GENERATION) { getOrCreateAesKey() }
+            val secretKey = operation.aesKeyForWrite()
             val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT)
             val encryptedData = synchronized(this) {
                 cipher.init(Cipher.ENCRYPT_MODE, secretKey)
                 cipher.doFinal(plainText.toByteArray())
             }
-            val integrityKey = retry.run(KEY_GENERATION) { getOrCreateIntegrityKey() }
+            val integrityKey = operation.integrityKeyForWrite()
             val iv = cipher.iv
-            val hmac = calculateHmacValue(integrityKey, encryptedData, iv, retry)
+            val hmac = calculateHmacValue(integrityKey, encryptedData, iv, operation.retry)
             return CipherData(encryptedData, iv, hmac).encodeToBase64String()
         } catch (e: Exception) {
             throw EncryptionException("Failed to encrypt", e)
         }
     }
 
-    override fun decrypt(context: Context, cipherText: String) = decrypt(cipherText, KeyStoreRetry())
+    override fun decrypt(context: Context, cipherText: String) = decrypt(cipherText, TokenOperation())
 
-    private fun decrypt(cipherText: String, retry: KeyStoreRetry): String {
+    private fun decrypt(cipherText: String, operation: TokenOperation): String {
         try {
             val data = CipherData.decodeFromBase64String(cipherText)
-            val integrityKey = requireStoredKey(INTEGRITY_KEY_ALIAS)
-            data.verifyHmacValue(integrityKey, retry)
+            data.verifyHmacValue(operation.storedIntegrityKey(), operation.retry)
 
             return synchronized(this) {
                 val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT)
                 val iv = IvParameterSpec(data.initialVector)
-                cipher.init(Cipher.DECRYPT_MODE, requireStoredKey(AES_KEY_ALIAS), iv)
+                cipher.init(Cipher.DECRYPT_MODE, operation.storedAesKey(), iv)
                 String(cipher.doFinal(data.encryptedData))
             }
         } catch (e: Exception) {
             throw EncryptionException("Failed to decrypt", e)
         }
+    }
+
+    // Shared by all four fields: before API 31 each key lookup can return null on a service failure.
+    private inner class TokenOperation {
+        val retry = KeyStoreRetry()
+        private var aesKey: SecretKey? = null
+        private var integrityKey: SecretKey? = null
+
+        // Each attempt rechecks the alias; a failed generateKey may still have persisted a key.
+        fun aesKeyForWrite(): SecretKey =
+            aesKey ?: retry.run(KEY_GENERATION) { getOrCreateAesKey() }.also { aesKey = it }
+
+        fun integrityKeyForWrite(): SecretKey =
+            integrityKey ?: retry.run(KEY_GENERATION) { getOrCreateIntegrityKey() }
+                .also { integrityKey = it }
+
+        fun storedAesKey(): SecretKey =
+            aesKey ?: requireStoredKey(AES_KEY_ALIAS).also { aesKey = it }
+
+        fun storedIntegrityKey(): SecretKey =
+            integrityKey ?: requireStoredKey(INTEGRITY_KEY_ALIAS).also { integrityKey = it }
     }
 
     @Synchronized
