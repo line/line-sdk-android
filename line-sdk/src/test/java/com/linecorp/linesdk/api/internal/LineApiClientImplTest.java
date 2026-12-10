@@ -42,11 +42,13 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Matchers.anyInt;
 import static org.mockito.Matchers.anyString;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -121,6 +123,19 @@ public class LineApiClientImplTest {
         LineApiResponse<?> response = target.logout();
         assertFalse(response.isSuccess());
         assertSame(response.getResponseCode(), LineApiResponseCode.INTERNAL_ERROR);
+    }
+
+    @Test
+    public void testTokenCallsReturnErrorsWhilePreferencesAreLocked() {
+        Context locked = mock(Context.class);
+        doThrow(new IllegalStateException("user is locked"))
+                .when(locked).getSharedPreferences(anyString(), anyInt());
+        LineApiClient client = new LineApiClientImpl(CHANNEL_ID, internalOauthApiClient,
+                internalTalkApiClient, new AccessTokenCache(locked, CHANNEL_ID, new TestStringCipher()));
+
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, client.verifyToken().getResponseCode());
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, client.refreshAccessToken().getResponseCode());
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, client.logout().getResponseCode());
     }
 
     @Test
@@ -328,6 +343,21 @@ public class LineApiClientImplTest {
         assertTrue(newAccessToken.getIssuedClientTimeMillis()
                    != ACCESS_TOKEN.getIssuedClientTimeMillis());
         assertEquals(ACCESS_TOKEN.getRefreshToken(), newAccessToken.getRefreshToken());
+    }
+
+    @Test
+    public void testVerifyTokenDoesNotRestoreATokenClearedDuringTheRequest() {
+        accessTokenCache.saveAccessToken(ACCESS_TOKEN);
+        doAnswer(call -> {
+            accessTokenCache.clear();
+            return LineApiResponse.createAsSuccess(new AccessTokenVerificationResult(
+                    "1234", 3L, Arrays.asList(Scope.FRIEND, Scope.GROUP)));
+        }).when(internalOauthApiClient).verifyAccessToken(any(InternalAccessToken.class));
+
+        LineApiResponse<LineCredential> actualResponse = target.verifyToken();
+
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, actualResponse.getResponseCode());
+        assertNull(accessTokenCache.getAccessToken());
     }
 
     @Test

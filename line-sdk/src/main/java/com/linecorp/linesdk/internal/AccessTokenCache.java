@@ -40,8 +40,8 @@ public class AccessTokenCache {
 
     private static final long NO_DATA = -1;
 
-    // Cache instances for the same channel share these preferences. A delayed save must
-    // not overwrite a newer successful save or resurrect a token after logout.
+    // Cache instances for the same channel share these preferences. The version advances only
+    // when a login saves a token or the cache is explicitly cleared.
     private static final Map<SharedPreferences, Long> LAST_MUTATION = new WeakHashMap<>();
     private static long mutationSequence;
 
@@ -71,6 +71,16 @@ public class AccessTokenCache {
         clear(preferences, null);
     }
 
+    // Clears unless a login or logout happened after the version was read.
+    public void clear(long version) {
+        SharedPreferences preferences = context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
+        synchronized (LAST_MUTATION) {
+            if (versionOf(preferences) == version) {
+                clear(preferences, null);
+            }
+        }
+    }
+
     private static void clear(SharedPreferences preferences, @Nullable Map<String, ?> expectedRecord) {
         synchronized (LAST_MUTATION) {
             if (expectedRecord != null && !expectedRecord.equals(preferences.getAll())) {
@@ -84,14 +94,52 @@ public class AccessTokenCache {
         }
     }
 
+    public long getVersion() {
+        SharedPreferences preferences = context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
+        synchronized (LAST_MUTATION) {
+            return versionOf(preferences);
+        }
+    }
+
     public void saveAccessToken(@NonNull InternalAccessToken accessToken) {
         SharedPreferences preferences = context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
         final long write;
         synchronized (LAST_MUTATION) {
             write = ++mutationSequence;
         }
+        SharedPreferences.Editor editor = encryptedEditor(preferences, accessToken);
+        synchronized (LAST_MUTATION) {
+            if (versionOf(preferences) > write) {
+                throw new EncryptionException("Token cache changed while saving");
+            }
+            LAST_MUTATION.put(preferences, write);
+            editor.apply();
+        }
+    }
+
+    // Returns false without writing if a login or logout happened after the version was read.
+    public boolean updateAccessToken(@NonNull InternalAccessToken accessToken, long version) {
+        SharedPreferences preferences = context.getSharedPreferences(sharedPreferenceKey, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = encryptedEditor(preferences, accessToken);
+        synchronized (LAST_MUTATION) {
+            if (versionOf(preferences) != version) {
+                return false;
+            }
+            editor.apply();
+            return true;
+        }
+    }
+
+    private static long versionOf(@NonNull SharedPreferences preferences) {
+        Long version = LAST_MUTATION.get(preferences);
+        return version == null ? 0 : version;
+    }
+
+    @NonNull
+    private SharedPreferences.Editor encryptedEditor(
+            @NonNull SharedPreferences preferences, @NonNull InternalAccessToken accessToken) {
         StringCipher cipher = cipherForTokenOperation();
-        SharedPreferences.Editor editor = preferences.edit()
+        return preferences.edit()
                 .putString(DATA_KEY_ACCESS_TOKEN,
                         cipher.encrypt(context, accessToken.getAccessToken()))
                 .putString(DATA_KEY_EXPIRES_IN_MILLIS,
@@ -100,14 +148,6 @@ public class AccessTokenCache {
                         cipher.encrypt(context, String.valueOf(accessToken.getIssuedClientTimeMillis())))
                 .putString(DATA_KEY_REFRESH_TOKEN,
                         cipher.encrypt(context, accessToken.getRefreshToken()));
-        synchronized (LAST_MUTATION) {
-            Long lastMutation = LAST_MUTATION.get(preferences);
-            if (lastMutation != null && lastMutation > write) {
-                throw new EncryptionException("Token cache changed while saving");
-            }
-            LAST_MUTATION.put(preferences, write);
-            editor.apply();
-        }
     }
 
     @Nullable

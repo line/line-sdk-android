@@ -96,11 +96,12 @@ public class LineApiClientImpl implements LineApiClient {
 
     @Nullable
     private InternalAccessToken readAccessTokenForLogout() {
+        long version = accessTokenCache.getVersion();
         try {
             return accessTokenCache.getAccessToken();
         } catch (EncryptionException exception) {
-            // A token that cannot be decrypted must still be removed locally.
-            accessTokenCache.clear();
+            // A token that cannot be decrypted must still be removed locally, unless a login replaced it.
+            accessTokenCache.clear(version);
             throw exception;
         }
     }
@@ -120,11 +121,21 @@ public class LineApiClientImpl implements LineApiClient {
         return response;
     }
 
+    // The user logged out or logged in again while the request was in flight.
+    @NonNull
+    private static <T> LineApiResponse<T> tokenChangedError() {
+        return LineApiResponse.createAsError(
+                LineApiResponseCode.INTERNAL_ERROR,
+                new LineApiError("access token was cleared or replaced during the request"));
+    }
+
     @Override
     @NonNull
     public LineApiResponse<LineAccessToken> refreshAccessToken() {
+        long version;
         InternalAccessToken accessToken;
         try {
+            version = accessTokenCache.getVersion();
             accessToken = accessTokenCache.getAccessToken();
         } catch (Exception exception) {
             return LineApiResponse.createAsError(
@@ -156,7 +167,9 @@ public class LineApiClientImpl implements LineApiClient {
                 refreshToken);
 
         try {
-            accessTokenCache.saveAccessToken(newToken);
+            if (!accessTokenCache.updateAccessToken(newToken, version)) {
+                return tokenChangedError();
+            }
         } catch(Exception exception) {
             return LineApiResponse.createAsError(
                     LineApiResponseCode.INTERNAL_ERROR,
@@ -173,11 +186,18 @@ public class LineApiClientImpl implements LineApiClient {
     @Override
     @NonNull
     public LineApiResponse<LineCredential> verifyToken() {
-        return callWithAccessToken(this::verifyToken);
+        long version;
+        try {
+            version = accessTokenCache.getVersion();
+        } catch (Exception exception) {
+            return tokenReadError(exception);
+        }
+        return callWithAccessToken(accessToken -> verifyToken(accessToken, version));
     }
 
     @NonNull
-    private LineApiResponse<LineCredential> verifyToken(@NonNull InternalAccessToken accessToken) {
+    private LineApiResponse<LineCredential> verifyToken(
+            @NonNull InternalAccessToken accessToken, long version) {
         LineApiResponse<AccessTokenVerificationResult> response =
                 oauthApiClient.verifyAccessToken(accessToken);
         if (!response.isSuccess()) {
@@ -188,12 +208,14 @@ public class LineApiClientImpl implements LineApiClient {
         long verifiedClientTimeMillis = System.currentTimeMillis();
 
         try {
-            accessTokenCache.saveAccessToken(
-                    new InternalAccessToken(
-                            accessToken.getAccessToken(),
-                            verificationResult.getExpiresInMillis(),
-                            verifiedClientTimeMillis,
-                            accessToken.getRefreshToken()));
+            InternalAccessToken verifiedToken = new InternalAccessToken(
+                    accessToken.getAccessToken(),
+                    verificationResult.getExpiresInMillis(),
+                    verifiedClientTimeMillis,
+                    accessToken.getRefreshToken());
+            if (!accessTokenCache.updateAccessToken(verifiedToken, version)) {
+                return tokenChangedError();
+            }
         } catch(Exception exception) {
             return LineApiResponse.createAsError(
                     LineApiResponseCode.INTERNAL_ERROR,
