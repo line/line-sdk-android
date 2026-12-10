@@ -1,6 +1,7 @@
 package com.linecorp.linesdk.internal.security.encryption
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProperties.PURPOSE_DECRYPT
@@ -101,8 +102,15 @@ class StringAesCipher @VisibleForTesting internal constructor(
 
     // A replacement key cannot authenticate or decrypt an existing record.
     @Synchronized
-    private fun requireStoredKey(alias: String): SecretKey =
-        storedKey(alias) ?: throw UnrecoverableKeyException("Keystore key unavailable: $alias")
+    private fun requireStoredKey(alias: String): SecretKey {
+        storedKey(alias)?.let { return it }
+        // Before keystore2 (API 31), getKey() also returns null when the Keystore service fails.
+        throw if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            KeyNotFoundException(alias)
+        } else {
+            UnrecoverableKeyException("Keystore key unavailable: $alias")
+        }
+    }
 
     private fun storedKey(alias: String): SecretKey? = keyStore.getKey(alias, null) as SecretKey?
 

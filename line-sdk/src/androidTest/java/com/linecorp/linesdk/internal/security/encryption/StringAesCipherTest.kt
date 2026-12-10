@@ -87,6 +87,22 @@ class StringAesCipherTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun readingWithADeletedKeyClearsTheRecordWithoutReplacingTheKey() {
+        val cache = AccessTokenCache(context, channelId, StringAesCipher())
+        for (alias in listOf(HMAC_ALIAS, AES_ALIAS)) {
+            cache.saveAccessToken(token)
+            keyStore.deleteEntry(alias)
+
+            val failure = assertThrows(EncryptionException::class.java) { cache.accessToken }
+            assertTrue(failure.cause is KeyNotFoundException)
+            assertFalse(keyStore.containsAlias(alias))
+            assertTrue(prefs.all.isEmpty())
+        }
+    }
+
+    @Test
+    @SdkSuppress(maxSdkVersion = 30)
     fun readingWithAnUnavailableKeyPreservesTheRecordWithoutReplacingTheKey() {
         val cache = AccessTokenCache(context, channelId, StringAesCipher())
         for (alias in listOf(HMAC_ALIAS, AES_ALIAS)) {

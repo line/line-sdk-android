@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
+import com.linecorp.linesdk.internal.security.encryption.KeyNotFoundException;
 import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry;
 import com.linecorp.linesdk.internal.security.encryption.StringAesCipher;
 import com.linecorp.linesdk.internal.security.encryption.StringCipher;
@@ -134,7 +135,8 @@ public class AccessTokenCache {
     private static boolean shouldKeepCiphertext(@NonNull EncryptionException exception) {
         boolean providerFailure = false;
         for (Throwable cause = exception.getCause(); cause != null; cause = cause.getCause()) {
-            if (cause instanceof KeyPermanentlyInvalidatedException || cause instanceof BadPaddingException) {
+            if (cause instanceof KeyPermanentlyInvalidatedException || cause instanceof BadPaddingException
+                    || cause instanceof KeyNotFoundException) {
                 return false;
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
