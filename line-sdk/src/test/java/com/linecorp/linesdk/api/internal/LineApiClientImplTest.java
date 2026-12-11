@@ -1,5 +1,6 @@
 package com.linecorp.linesdk.api.internal;
 
+import android.content.Context;
 import android.net.Uri;
 
 import com.linecorp.linesdk.LineAccessToken;
@@ -19,6 +20,8 @@ import com.linecorp.linesdk.internal.InternalAccessToken;
 import com.linecorp.linesdk.internal.RefreshTokenResult;
 import com.linecorp.linesdk.internal.nwclient.LineAuthenticationApiClient;
 import com.linecorp.linesdk.internal.nwclient.TalkApiClient;
+import com.linecorp.linesdk.internal.security.encryption.EncryptionException;
+import com.linecorp.linesdk.internal.security.encryption.StringCipher;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -29,6 +32,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.security.ProviderException;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -38,9 +42,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Matchers.anyInt;
 import static org.mockito.Matchers.anyString;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -113,6 +123,51 @@ public class LineApiClientImplTest {
         LineApiResponse<?> response = target.logout();
         assertFalse(response.isSuccess());
         assertSame(response.getResponseCode(), LineApiResponseCode.INTERNAL_ERROR);
+    }
+
+    @Test
+    public void testTokenCallsReturnErrorsWhilePreferencesAreLocked() {
+        Context locked = mock(Context.class);
+        doThrow(new IllegalStateException("user is locked"))
+                .when(locked).getSharedPreferences(anyString(), anyInt());
+        LineApiClient client = new LineApiClientImpl(CHANNEL_ID, internalOauthApiClient,
+                internalTalkApiClient, new AccessTokenCache(locked, CHANNEL_ID, new TestStringCipher()));
+
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, client.verifyToken().getResponseCode());
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, client.refreshAccessToken().getResponseCode());
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, client.logout().getResponseCode());
+    }
+
+    @Test
+    public void testLogoutKeepsALoginMadeWhileTheRevokeRequestFails() {
+        InternalAccessToken login = new InternalAccessToken("loginToken", 20L, 200L, "loginRefresh");
+        doAnswer(call -> {
+            accessTokenCache.saveAccessToken(login);
+            return LineApiResponse.createAsError(LineApiResponseCode.NETWORK_ERROR, LineApiError.DEFAULT);
+        }).when(internalOauthApiClient).revokeRefreshToken(anyString(), any(InternalAccessToken.class));
+        accessTokenCache.saveAccessToken(ACCESS_TOKEN);
+
+        target.logout();
+
+        assertEquals(login, accessTokenCache.getAccessToken());
+    }
+
+    @Test
+    public void testLogoutClearsAnUnreadableToken() {
+        Context context = RuntimeEnvironment.application;
+        accessTokenCache.saveAccessToken(ACCESS_TOKEN);
+        StringCipher unreadable = spy(new TestStringCipher());
+        doThrow(new EncryptionException(new ProviderException("Keystore unavailable")))
+                .when(unreadable).decrypt(any(Context.class), anyString());
+        LineApiClient client = new LineApiClientImpl(CHANNEL_ID, internalOauthApiClient,
+                internalTalkApiClient, new AccessTokenCache(context, CHANNEL_ID, unreadable));
+
+        LineApiResponse<?> response = client.logout();
+
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, response.getResponseCode());
+        verify(internalOauthApiClient, never())
+                .revokeRefreshToken(anyString(), any(InternalAccessToken.class));
+        assertNull(accessTokenCache.getAccessToken());
     }
 
     @Test
@@ -288,6 +343,21 @@ public class LineApiClientImplTest {
         assertTrue(newAccessToken.getIssuedClientTimeMillis()
                    != ACCESS_TOKEN.getIssuedClientTimeMillis());
         assertEquals(ACCESS_TOKEN.getRefreshToken(), newAccessToken.getRefreshToken());
+    }
+
+    @Test
+    public void testVerifyTokenDoesNotRestoreATokenClearedDuringTheRequest() {
+        accessTokenCache.saveAccessToken(ACCESS_TOKEN);
+        doAnswer(call -> {
+            accessTokenCache.clear();
+            return LineApiResponse.createAsSuccess(new AccessTokenVerificationResult(
+                    "1234", 3L, Arrays.asList(Scope.FRIEND, Scope.GROUP)));
+        }).when(internalOauthApiClient).verifyAccessToken(any(InternalAccessToken.class));
+
+        LineApiResponse<LineCredential> actualResponse = target.verifyToken();
+
+        assertSame(LineApiResponseCode.INTERNAL_ERROR, actualResponse.getResponseCode());
+        assertNull(accessTokenCache.getAccessToken());
     }
 
     @Test
