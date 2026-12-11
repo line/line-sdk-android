@@ -2,6 +2,8 @@ package com.linecorp.linesdk.internal.security.encryption
 
 import android.content.Context
 import android.os.Build
+import android.os.Looper
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProperties.PURPOSE_DECRYPT
@@ -111,12 +113,21 @@ class StringAesCipher @VisibleForTesting internal constructor(
             integrityKey ?: requireStoredKey(INTEGRITY_KEY_ALIAS).also { integrityKey = it }
     }
 
-    @Synchronized
-    private fun getOrCreateAesKey(): SecretKey = storedKey(AES_KEY_ALIAS) ?: createAesKey()
+    private fun getOrCreateAesKey(): SecretKey = getOrCreateKey(AES_KEY_ALIAS, ::createAesKey)
 
-    @Synchronized
     private fun getOrCreateIntegrityKey(): SecretKey =
-        storedKey(INTEGRITY_KEY_ALIAS) ?: createIntegrityKey()
+        getOrCreateKey(INTEGRITY_KEY_ALIAS, ::createIntegrityKey)
+
+    private fun getOrCreateKey(alias: String, createKey: () -> SecretKey): SecretKey {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            synchronized(this) { storedKey(alias) }?.let { return it }
+            // getKey() also returns null on a Keystore failure here; wait before replacing a shared key.
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                SystemClock.sleep(LEGACY_MISSING_KEY_RECHECK_MILLIS)
+            }
+        }
+        return synchronized(this) { storedKey(alias) ?: createKey() }
+    }
 
     // A replacement key cannot authenticate or decrypt an existing record.
     @Synchronized
@@ -222,6 +233,7 @@ class StringAesCipher @VisibleForTesting internal constructor(
 
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val KEY_SIZE_IN_BIT = 256
+        private const val LEGACY_MISSING_KEY_RECHECK_MILLIS = 500L
 
         private const val TRANSFORMATION_FORMAT =
             KeyProperties.KEY_ALGORITHM_AES +
