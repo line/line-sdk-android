@@ -32,6 +32,10 @@
 # It is not included in the published AAR, so references to com.linecorp.linesdk.BR are safe to ignore.
 -dontwarn com.linecorp.linesdk.BR
 
+# Public only from API 31 and 33; the SDK checks SDK_INT before using them.
+-dontwarn android.security.KeyStoreException
+-dontwarn android.security.keystore.BackendBusyException
+
 # start for jjwt library
 -keep class io.jsonwebtoken.** { *; }
 
