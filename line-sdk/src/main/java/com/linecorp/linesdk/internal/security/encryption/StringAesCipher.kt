@@ -12,8 +12,8 @@ import android.security.keystore.KeyProperties.PURPOSE_SIGN
 import android.security.keystore.KeyProperties.PURPOSE_VERIFY
 import android.util.Log
 import androidx.annotation.VisibleForTesting
-import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry.Operation.HMAC
 import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry.Operation.KEY_GENERATION
+import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry.Operation.KEY_USE
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.UnrecoverableKeyException
@@ -28,9 +28,10 @@ import javax.crypto.spec.IvParameterSpec
  */
 class StringAesCipher @VisibleForTesting internal constructor(
     private val generateKey: (KeyGenerator) -> SecretKey,
+    private val finishCipher: (Cipher, ByteArray) -> ByteArray = Cipher::doFinal,
     private val finishHmac: (Mac, ByteArray) -> ByteArray
 ) : StringCipher {
-    constructor() : this(KeyGenerator::generateKey, Mac::doFinal)
+    constructor() : this(KeyGenerator::generateKey, Cipher::doFinal, Mac::doFinal)
 
     private val keyStore: KeyStore by lazy {
         KeyStore.getInstance(ANDROID_KEY_STORE).also {
@@ -60,13 +61,17 @@ class StringAesCipher @VisibleForTesting internal constructor(
     private fun encrypt(plainText: String, operation: TokenOperation): String {
         try {
             val secretKey = operation.aesKeyForWrite()
-            val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT)
-            val encryptedData = synchronized(this) {
-                cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-                cipher.doFinal(plainText.toByteArray())
+            val (encryptedData, iv) = operation.retry.run(KEY_USE) {
+                synchronized(this) {
+                    val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT)
+                    keyStoreOperation("AES init") { cipher.init(Cipher.ENCRYPT_MODE, secretKey) }
+                    val encrypted = keyStoreOperation("AES doFinal") {
+                        finishCipher(cipher, plainText.toByteArray())
+                    }
+                    encrypted to cipher.iv
+                }
             }
             val integrityKey = operation.integrityKeyForWrite()
-            val iv = cipher.iv
             val hmac = calculateHmacValue(integrityKey, encryptedData, iv, operation.retry)
             return CipherData(encryptedData, iv, hmac).encodeToBase64String()
         } catch (e: Exception) {
@@ -80,13 +85,16 @@ class StringAesCipher @VisibleForTesting internal constructor(
         try {
             val data = CipherData.decodeFromBase64String(cipherText)
             data.verifyHmacValue(operation.storedIntegrityKey(), operation.retry)
-
-            return synchronized(this) {
-                val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT)
-                val iv = IvParameterSpec(data.initialVector)
-                cipher.init(Cipher.DECRYPT_MODE, operation.storedAesKey(), iv)
-                String(cipher.doFinal(data.encryptedData))
+            val secretKey = operation.storedAesKey()
+            val iv = IvParameterSpec(data.initialVector)
+            val decryptedData = operation.retry.run(KEY_USE) {
+                synchronized(this) {
+                    val cipher = Cipher.getInstance(TRANSFORMATION_FORMAT)
+                    keyStoreOperation("AES init") { cipher.init(Cipher.DECRYPT_MODE, secretKey, iv) }
+                    keyStoreOperation("AES doFinal") { finishCipher(cipher, data.encryptedData) }
+                }
             }
+            return String(decryptedData)
         } catch (e: Exception) {
             throw EncryptionException("Failed to decrypt", e)
         }
@@ -188,7 +196,7 @@ class StringAesCipher @VisibleForTesting internal constructor(
         retry: KeyStoreRetry
     ): ByteArray {
         val input = encryptedData + initialVector
-        return retry.run(HMAC) {
+        return retry.run(KEY_USE) {
             synchronized(this) {
                 val mac = Mac.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256)
                 keyStoreOperation("HMAC init") { mac.init(integrityKey) }
