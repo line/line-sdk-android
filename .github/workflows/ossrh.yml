@@ -10,7 +10,7 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: deploy
     outputs:
       version: ${{ steps.sdk_version.outputs.version }}
@@ -55,7 +55,7 @@ jobs:
 
   tag_and_release:
     name: Create Tag And Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: deploy
     if: ${{ github.event.inputs.cond_release == 'release' }}
     permissions:
