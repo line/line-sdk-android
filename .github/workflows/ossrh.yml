@@ -57,6 +57,7 @@ jobs:
     name: Create Tag And Release
     runs-on: ubuntu-latest
     needs: deploy
+    if: ${{ github.event.inputs.cond_release == 'release' }}
     permissions:
       contents: write
 
