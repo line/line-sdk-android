@@ -28,7 +28,11 @@ jobs:
         run: |
           # Android SDK installation messages can precede the version on stdout.
           version=$(./gradlew -q :line-sdk:printVersionName | awk 'NF { last = $0 } END { print last }')
-          echo "version=${version:?Missing SDK version}" >> "$GITHUB_OUTPUT"
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected SDK version: '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Decode Token To File
         uses: timheuer/base64-to-file@v1.2
         with:
