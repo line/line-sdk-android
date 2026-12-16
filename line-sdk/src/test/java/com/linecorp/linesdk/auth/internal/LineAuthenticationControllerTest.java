@@ -47,6 +47,7 @@ import java.util.Date;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Matchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
@@ -298,6 +299,7 @@ public class LineAuthenticationControllerTest {
         ArgumentCaptor<LineLoginResult> captor = ArgumentCaptor.forClass(LineLoginResult.class);
         verify(activity, times(1)).onAuthenticationFinished(captor.capture());
         assertEquals(LineApiResponseCode.INTERNAL_ERROR, captor.getValue().getResponseCode());
+        assertTrue(captor.getValue().getErrorData().getMessage().contains("Keystore key generation failed"));
     }
 
     @Test

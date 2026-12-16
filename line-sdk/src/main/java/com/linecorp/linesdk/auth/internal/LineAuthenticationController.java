@@ -243,8 +243,7 @@ import androidx.annotation.VisibleForTesting;
             try {
                 accessTokenCache.saveAccessToken(accessToken);
             } catch (final Exception e) {
-                return LineLoginResult.internalError(
-                        e.getMessage() != null ? e.getMessage() : e.toString());
+                return LineLoginResult.internalError(e);
             }
 
             final LineIdToken idToken = issueAccessTokenResult.getIdToken();

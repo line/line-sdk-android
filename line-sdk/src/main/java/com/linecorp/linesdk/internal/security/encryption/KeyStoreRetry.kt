@@ -9,7 +9,7 @@ import androidx.annotation.RequiresApi
 
 /** One extra Keystore attempt shared by all four fields of a token read or write. */
 internal class KeyStoreRetry {
-    enum class Operation { KEY_GENERATION, HMAC }
+    enum class Operation { KEY_GENERATION, KEY_USE }
 
     private var used = false
 
@@ -53,7 +53,7 @@ internal class KeyStoreRetry {
                 // strings on the platform exception. Other provider messages are ambiguous.
                 if (isLegacyKeyStoreException(cause)) {
                     return when {
-                        operation == Operation.HMAC &&
+                        operation == Operation.KEY_USE &&
                             (cause.message == "Invalid operation handle" || cause.message == "-28") -> busyDelay ?: 0L
                         operation == Operation.KEY_GENERATION && cause.message == "-49" ->
                             FIRST_BACKOFF_MILLIS
@@ -81,7 +81,7 @@ internal class KeyStoreRetry {
             }
             // Android explicitly recommends recreating the crypto object for an expired operation.
             if (cause.numericErrorCode == KeyStoreException.ERROR_KEY_OPERATION_EXPIRED) {
-                return if (operation == Operation.HMAC) busyDelay ?: 0L else null
+                return if (operation == Operation.KEY_USE) busyDelay ?: 0L else null
             }
             return FIRST_BACKOFF_MILLIS
         }

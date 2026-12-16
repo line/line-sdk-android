@@ -131,7 +131,7 @@ class StringAesCipherTest {
                     }
                 }
                 generator.generateKey()
-            }, Mac::doFinal)
+            }, finishHmac = Mac::doFinal)
 
             val encrypted = cipher.encrypt(context, "access")
             assertEquals("access", StringAesCipher().decrypt(context, encrypted))
@@ -174,7 +174,7 @@ class StringAesCipherTest {
     @Test
     @SdkSuppress(minSdkVersion = 33)
     fun expiredHmacHandleRetriesOnTheMainThreadAndSavesTheToken() {
-        assertHmacRecovery(expiredHmacFailure())
+        assertHmacRecovery(expiredOperationFailure())
     }
 
     private fun assertHmacRecovery(failure: ProviderException) {
@@ -223,7 +223,7 @@ class StringAesCipherTest {
         val original = AccessTokenCache(context, channelId, StringAesCipher())
         original.saveAccessToken(token)
         val record = prefs.all
-        val failure = expiredHmacFailure()
+        val failure = expiredOperationFailure()
         var attempts = 0
         val cipher = StringAesCipher(KeyGenerator::generateKey) { mac, input ->
             val tag = mac.doFinal(input)
@@ -240,8 +240,43 @@ class StringAesCipherTest {
         assertEquals(token, original.accessToken)
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun expiredAesHandleRetriesOnceWithAFreshCipher() {
+        val failure = expiredOperationFailure()
+        val ciphers = mutableListOf<Cipher>()
+        var failHmac = false
+        val cipher = StringAesCipher(KeyGenerator::generateKey, { aes, input ->
+            ciphers.add(aes)
+            val output = aes.doFinal(input)
+            if (ciphers.size == 1) throw failure
+            output
+        }) { mac, input ->
+            val tag = mac.doFinal(input)
+            if (failHmac) throw failure
+            tag
+        }
+        val cache = AccessTokenCache(context, channelId, cipher)
+
+        cache.saveAccessToken(token)
+        assertEquals(5, ciphers.size)
+        assertNotSame(ciphers[0], ciphers[1])
+        ciphers.clear()
+        assertEquals(token, cache.accessToken)
+        assertEquals(5, ciphers.size)
+        assertNotSame(ciphers[0], ciphers[1])
+
+        // The AES retry used the token operation's only extra attempt, so the HMAC failure is final.
+        val record = prefs.all
+        ciphers.clear()
+        failHmac = true
+        val replacement = InternalAccessToken("new", 150, 50, "new-refresh")
+        assertSame(failure, assertThrows(EncryptionException::class.java) { cache.saveAccessToken(replacement) }.cause)
+        assertEquals(record, prefs.all)
+    }
+
     @RequiresApi(33)
-    private fun expiredHmacFailure(): ProviderException {
+    private fun expiredOperationFailure(): ProviderException {
         // API 33+ exposes KeyMint's invalid operation handle (-28) as this public error code.
         val cause = mock(KeyStoreException::class.java)
         doReturn(KeyStoreException.ERROR_KEY_OPERATION_EXPIRED).`when`(cause).numericErrorCode
@@ -292,7 +327,7 @@ class StringAesCipherTest {
         var result: Throwable? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             result = runCatching {
-                KeyStoreRetry().run(KeyStoreRetry.Operation.HMAC) {
+                KeyStoreRetry().run(KeyStoreRetry.Operation.KEY_USE) {
                     calls++
                     throw failure
                 }

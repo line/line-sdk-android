@@ -157,7 +157,7 @@ public class LineApiClientImplTest {
         Context context = RuntimeEnvironment.application;
         accessTokenCache.saveAccessToken(ACCESS_TOKEN);
         StringCipher unreadable = spy(new TestStringCipher());
-        doThrow(new EncryptionException(new ProviderException("Keystore unavailable")))
+        doThrow(new EncryptionException("Failed to decrypt", new ProviderException("Keystore unavailable")))
                 .when(unreadable).decrypt(any(Context.class), anyString());
         LineApiClient client = new LineApiClientImpl(CHANNEL_ID, internalOauthApiClient,
                 internalTalkApiClient, new AccessTokenCache(context, CHANNEL_ID, unreadable));
@@ -165,6 +165,7 @@ public class LineApiClientImplTest {
         LineApiResponse<?> response = client.logout();
 
         assertSame(LineApiResponseCode.INTERNAL_ERROR, response.getResponseCode());
+        assertTrue(response.getErrorData().getMessage().contains("Keystore unavailable"));
         verify(internalOauthApiClient, never())
                 .revokeRefreshToken(anyString(), any(InternalAccessToken.class));
         assertNull(accessTokenCache.getAccessToken());

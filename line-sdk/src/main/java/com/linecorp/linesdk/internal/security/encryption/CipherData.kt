@@ -18,7 +18,7 @@ class CipherData(
         fun decodeFromBase64String(cipherDataBase64String: String): CipherData {
             val parts = cipherDataBase64String.split(SEPARATOR)
             require(parts.size == SIZE_DATA_TYPES) {
-                "Failed to split encrypted text `$cipherDataBase64String`"
+                "Encrypted text has ${parts.size} parts instead of $SIZE_DATA_TYPES"
             }
 
             return CipherData(

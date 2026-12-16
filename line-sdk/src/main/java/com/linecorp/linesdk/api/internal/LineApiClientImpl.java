@@ -69,10 +69,7 @@ public class LineApiClientImpl implements LineApiClient {
         try {
             accessToken = accessTokenCache.getAccessToken();
         } catch (Exception exception) {
-            return LineApiResponse.createAsError(
-                    LineApiResponseCode.INTERNAL_ERROR,
-                    new LineApiError("get access token fail:" + exception.getMessage())
-            );
+            return tokenCacheError(exception);
         }
 
         if (accessToken == null) {
@@ -89,7 +86,7 @@ public class LineApiClientImpl implements LineApiClient {
         try {
             accessToken = readAccessTokenForLogout();
         } catch (Exception exception) {
-            return tokenReadError(exception);
+            return tokenCacheError(exception);
         }
         return accessToken == null ? ERROR_RESPONSE_NO_TOKEN : logout(accessToken);
     }
@@ -107,10 +104,8 @@ public class LineApiClientImpl implements LineApiClient {
     }
 
     @NonNull
-    private static <T> LineApiResponse<T> tokenReadError(@NonNull Exception exception) {
-        return LineApiResponse.createAsError(
-                LineApiResponseCode.INTERNAL_ERROR,
-                new LineApiError("get access token fail:" + exception.getMessage()));
+    private static <T> LineApiResponse<T> tokenCacheError(@NonNull Exception exception) {
+        return LineApiResponse.createAsError(LineApiResponseCode.INTERNAL_ERROR, new LineApiError(exception));
     }
 
     @NonNull
@@ -138,10 +133,7 @@ public class LineApiClientImpl implements LineApiClient {
             version = accessTokenCache.getVersion();
             accessToken = accessTokenCache.getAccessToken();
         } catch (Exception exception) {
-            return LineApiResponse.createAsError(
-                    LineApiResponseCode.INTERNAL_ERROR,
-                    new LineApiError("get access token fail:" + exception.getMessage())
-            );
+            return tokenCacheError(exception);
         }
 
         if (accessToken == null || TextUtils.isEmpty(accessToken.getRefreshToken())) {
@@ -171,10 +163,7 @@ public class LineApiClientImpl implements LineApiClient {
                 return tokenChangedError();
             }
         } catch(Exception exception) {
-            return LineApiResponse.createAsError(
-                    LineApiResponseCode.INTERNAL_ERROR,
-                    new LineApiError("save access token fail:" + exception.getMessage())
-            );
+            return tokenCacheError(exception);
         }
 
         return LineApiResponse.createAsSuccess(new LineAccessToken(
@@ -190,7 +179,7 @@ public class LineApiClientImpl implements LineApiClient {
         try {
             version = accessTokenCache.getVersion();
         } catch (Exception exception) {
-            return tokenReadError(exception);
+            return tokenCacheError(exception);
         }
         return callWithAccessToken(accessToken -> verifyToken(accessToken, version));
     }
@@ -217,10 +206,7 @@ public class LineApiClientImpl implements LineApiClient {
                 return tokenChangedError();
             }
         } catch(Exception exception) {
-            return LineApiResponse.createAsError(
-                    LineApiResponseCode.INTERNAL_ERROR,
-                    new LineApiError("save access token fail:" + exception.getMessage())
-            );
+            return tokenCacheError(exception);
         }
 
         return LineApiResponse.createAsSuccess(
@@ -239,10 +225,7 @@ public class LineApiClientImpl implements LineApiClient {
         try {
             internalAccessToken = accessTokenCache.getAccessToken();
         } catch (Exception exception) {
-            return LineApiResponse.createAsError(
-                    LineApiResponseCode.INTERNAL_ERROR,
-                    new LineApiError("get access token fail:" + exception.getMessage())
-            );
+            return tokenCacheError(exception);
         }
 
         if (internalAccessToken == null) {

@@ -1,8 +1,8 @@
 package com.linecorp.linesdk.internal.security.encryption
 
 import android.security.KeyStoreException
-import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry.Operation.HMAC
 import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry.Operation.KEY_GENERATION
+import com.linecorp.linesdk.internal.security.encryption.KeyStoreRetry.Operation.KEY_USE
 import java.security.ProviderException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -21,8 +21,8 @@ class KeyStoreRetryTest {
         assertEquals(5_000L, KeyStoreRetry.platformRetryDelayMillis(KEY_GENERATION, failure, null))
 
         doReturn(KeyStoreException.ERROR_KEY_OPERATION_EXPIRED).`when`(failure).numericErrorCode
-        assertEquals(0L, KeyStoreRetry.platformRetryDelayMillis(HMAC, failure, null))
-        assertEquals(125L, KeyStoreRetry.platformRetryDelayMillis(HMAC, failure, 125L))
+        assertEquals(0L, KeyStoreRetry.platformRetryDelayMillis(KEY_USE, failure, null))
+        assertEquals(125L, KeyStoreRetry.platformRetryDelayMillis(KEY_USE, failure, 125L))
         assertNull(KeyStoreRetry.platformRetryDelayMillis(KEY_GENERATION, failure, null))
     }
 
@@ -42,19 +42,19 @@ class KeyStoreRetryTest {
     fun olderPlatformsRequireAnExactKeystoreCauseAndMatchingOperation() {
         val wrapped = ProviderException("Keystore operation failed", failure)
         doReturn("Invalid operation handle").`when`(failure).message
-        assertEquals(0L, KeyStoreRetry.retryDelayMillis(HMAC, wrapped))
+        assertEquals(0L, KeyStoreRetry.retryDelayMillis(KEY_USE, wrapped))
         assertNull(KeyStoreRetry.retryDelayMillis(KEY_GENERATION, wrapped))
         doReturn("-28").`when`(failure).message
-        assertEquals(0L, KeyStoreRetry.retryDelayMillis(HMAC, wrapped))
+        assertEquals(0L, KeyStoreRetry.retryDelayMillis(KEY_USE, wrapped))
         doReturn("-49").`when`(failure).message
         assertEquals(5_000L, KeyStoreRetry.retryDelayMillis(KEY_GENERATION, wrapped))
-        assertNull(KeyStoreRetry.retryDelayMillis(HMAC, wrapped))
+        assertNull(KeyStoreRetry.retryDelayMillis(KEY_USE, wrapped))
 
         for (message in listOf("Memory allocation failed", "Unknown error", "-22", "vendor error -49")) {
             doReturn(message).`when`(failure).message
             assertNull(KeyStoreRetry.retryDelayMillis(KEY_GENERATION, wrapped))
         }
-        assertNull(KeyStoreRetry.retryDelayMillis(HMAC, ProviderException("Invalid operation handle")))
+        assertNull(KeyStoreRetry.retryDelayMillis(KEY_USE, ProviderException("Invalid operation handle")))
     }
 
     @Test
@@ -64,7 +64,7 @@ class KeyStoreRetryTest {
             val reportedFailure = ProviderException("Keystore operation failed", failure)
             var attempts = 0
 
-            KeyStoreRetry().run(HMAC) {
+            KeyStoreRetry().run(KEY_USE) {
                 if (++attempts == 1) throw reportedFailure
             }
 
