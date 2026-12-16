@@ -70,4 +70,4 @@ jobs:
         run: |
           tag="v${SDK_VERSION:?Missing SDK version}"
           git push origin "$GITHUB_SHA:refs/tags/$tag"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Release $SDK_VERSION" --notes ''
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --target "$GITHUB_SHA" --title "Release $SDK_VERSION" --notes ''
