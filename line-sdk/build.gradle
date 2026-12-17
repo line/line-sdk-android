@@ -231,7 +231,9 @@ task javadocJar(type: Jar, dependsOn: javadoc) {
 }
 
 task printVersionName {
-    println version
+    doLast {
+        println version
+    }
 }
 
 artifacts {

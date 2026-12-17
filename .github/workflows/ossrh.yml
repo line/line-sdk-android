@@ -10,18 +10,31 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: deploy
+    outputs:
+      version: ${{ steps.sdk_version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
-      - uses: gradle/actions/wrapper-validation@v3
+      - uses: gradle/actions/wrapper-validation@v5
       - uses: actions/setup-java@v5
         with:
           java-version: 11
           distribution: 'temurin'
           cache: gradle
+      - name: Retrieve Version
+        id: sdk_version
+        shell: bash
+        run: |
+          # Android SDK installation messages can precede the version on stdout.
+          version=$(./gradlew -q :line-sdk:printVersionName | awk 'NF { last = $0 } END { print last }')
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected SDK version: '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Decode Token To File
-        uses: timheuer/base64-to-file@v1.2
+        uses: timheuer/base64-to-file@v2
         with:
           fileName: 'verification.properties'
           fileDir: './line-sdk/src/main/resources/META-INF/com/linecorp/linesdk/linesdk/'
@@ -42,44 +55,19 @@ jobs:
 
   tag_and_release:
     name: Create Tag And Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: deploy
+    if: ${{ github.event.inputs.cond_release == 'release' }}
+    permissions:
+      contents: write
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
-        with:
-          fetch-depth: '0'
-
-      - name: Retrieve Version
-        run: |
-          version_output=$(${{github.workspace}}/gradlew -q printVersionName)
-
-          # Use awk to extract the last line from the output
-          # 'END{print line}' prints the last stored line after processing all input lines
-          VERSION_NAME=$(echo "$version_output" | awk '/./{line=$0} END{print line}')
-          echo "VERSION_NAME=$VERSION_NAME" >> $GITHUB_OUTPUT
-        id: sdk_version
-
-      - name: Get Version
-        run: |
-          echo "VERSION_NAME=${{steps.sdk_version.outputs.VERSION_NAME}}"
-
-      - name: Create Tag
-        id: create_tag
-        uses: anothrNick/github-tag-action@1.52.0
+      - uses: actions/checkout@v5
+      - name: Create Tag and Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WITH_V: true
-          CUSTOM_TAG: "v${{steps.sdk_version.outputs.VERSION_NAME}}"
-
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1.1.4
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: "v${{steps.sdk_version.outputs.VERSION_NAME}}"
-          release_name: "Release ${{steps.sdk_version.outputs.VERSION_NAME}}"
-          draft: false
-          prerelease: false
+          GH_TOKEN: ${{ github.token }}
+          SDK_VERSION: ${{ needs.deploy.outputs.version }}
+        run: |
+          tag="v${SDK_VERSION:?Missing SDK version}"
+          git push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --target "$GITHUB_SHA" --title "Release $SDK_VERSION" --notes ''
