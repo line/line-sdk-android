@@ -32,7 +32,7 @@ import androidx.viewpager.widget.ViewPager;
  * @hide
  * A subclass of Dialog that shows the friend and group list for users to pick and send the
  * passed-in messageData. You can register a listener through
- * {@link #setOnSendListener(OnSendListener)} know whether the messageData is sent or not.
+ * {@link #setOnSendListener(OnSendListener)} to know whether the messageData is sent or not.
  * <pre>
  * MessageData messageData = new TextMessage("Default Text Message", new MessageSender(...));
  *
@@ -191,7 +191,7 @@ public class SendMessageDialog extends AppCompatDialog implements SendMessageCon
          * Called by the given <i>dialog</i> when the dialog sends a message to selected friends
          * and groups <i>unsuccessfully</i>.
          *
-         * @param dialog The dialog that send the message data will be passed into the method.
+         * @param dialog The dialog that sends the message data will be passed into the method.
          */
         void onSendFailure(DialogInterface dialog);
     }

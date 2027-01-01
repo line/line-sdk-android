@@ -59,7 +59,7 @@ public class LineAuthenticationParams implements Parcelable {
     /**
      * OPTIONAL. <br></br>
      * The language in which to display login pages. <br></br>
-     * If not specified, login pages will use the language setting of user's web browser or LINE app.
+     * If not specified, login pages will use the language setting of the user's web browser or LINE app.
      */
     @Nullable
     private final Locale uiLocale;
@@ -241,7 +241,7 @@ public class LineAuthenticationParams implements Parcelable {
 
         /**
          * Sets the language in which to display login pages. <br></br>
-         * If not specified, login pages will use the language setting of user's web browser or LINE app.
+         * If not specified, login pages will use the language setting of the user's web browser or LINE app.
          * @param val The language in which to display login pages.
          * @return The builder itself.
          */
