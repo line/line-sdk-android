@@ -93,7 +93,7 @@ public class FlexBubbleContainer extends FlexMessageContainer {
     private FlexBoxComponent header;
 
     /**
-     * Optional. The hero block. Hero block is a {@link FlexImageComponent} which show an image inside the bubble.
+     * Optional. The hero block. Hero block is a {@link FlexImageComponent} which shows an image inside the bubble.
      */
     @Nullable
     private FlexImageComponent hero;
@@ -107,13 +107,13 @@ public class FlexBubbleContainer extends FlexMessageContainer {
 
     /**
      * Optional. The footer block. Footer section of the bubble.
-     * This block is a {@link FlexBoxComponent} and and could contain arbitrary nested components.
+     * This block is a {@link FlexBoxComponent} and could contain arbitrary nested components.
      */
     @Nullable
     private FlexBoxComponent footer;
 
     /**
-     * Optional. TThe styles used for this bubble container.
+     * Optional. The styles used for this bubble container.
      */
     @Nullable
     private Style styles;
